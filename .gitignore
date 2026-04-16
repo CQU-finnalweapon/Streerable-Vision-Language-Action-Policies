@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+annotations/images/
+models/
+vision_cache/
+output/
+output_labels/
+output_subtasks/
+batch_process.log
+*.log
