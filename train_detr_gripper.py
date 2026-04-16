@@ -148,7 +148,7 @@ def train(args):
     from transformers import DetrConfig
 
     config = DetrConfig(
-        num_labels=1,  # only gripper class
+        num_labels=2,  # class 1=left_gripper, class 2=right_gripper
         num_queries=100,
         d_model=256,
         encoder_layers=6,

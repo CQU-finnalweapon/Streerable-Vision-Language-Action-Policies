@@ -8,7 +8,7 @@
 
 1. **Molmo-7B-D-0924** - 首帧物体定位（2D像素坐标）
 2. **SAM 2** - 时序mask传播（跨帧一致性）
-3. **DETR** - Gripper检测器（2D像素坐标）
+3. **DETR** - 双夹爪检测器（左臂 + 右臂，2D像素坐标）
 
 输出格式：PaliGemma `<loc>` token序列（2D像素坐标）
 
@@ -16,12 +16,13 @@
 
 ```
 data_preparation/
-├── annotate_gripper.py       # Gripper标注工具
+├── web_annotate.py           # 双夹爪Web标注工具（推荐）
+├── annotate_gripper.py       # 自动采样/HSV标注工具
 ├── train_detr_gripper.py     # DETR训练脚本
-├── vision_pipeline.py         # 完整视觉流程（Molmo+SAM2+DETR）
-├── label_hierarchy.py         # 6层级标签生成主流程
+├── vision_pipeline.py        # 完整视觉流程（Molmo+SAM2+DETR）
+├── label_hierarchy.py        # 6层级标签生成主流程
 ├── annotations/
-│   ├── gripper_annotations.json  # COCO格式标注（150张）
+│   ├── gripper_annotations.json  # COCO格式标注
 │   └── images/                   # 标注图像
 └── models/
     └── detr_gripper/
@@ -32,25 +33,46 @@ data_preparation/
 
 ### 1. Gripper数据标注
 
+> **强烈建议使用手动标注（`web_annotate.py`）**
+>
+> 自动HSV检测（`annotate_gripper.py --auto-sample`）在实际测试中准确率极低：
+> 机器人夹爪颜色与背景相近，HSV阈值无法可靠区分，导致标注全部错误。
+> **请勿依赖自动标注结果直接训练DETR。**
+
+#### 推荐：Web手动标注（双夹爪）
+
 ```bash
-# 自动采样模式（使用HSV检测自动标注）
-python3 annotate_gripper.py --auto-sample --n-episodes 30 --frames-per-ep 5
+# 在服务器上启动
+python3 web_annotate.py
 
-# 手动标注模式（交互式GUI）
-python3 annotate_gripper.py --episodes 0 1 2 --frames-per-ep 5
-
-# 控制说明：
-#   左键点击 - 设置gripper中心点
-#   's'     - 保存当前标注
-#   'n'     - 跳过当前帧
-#   'q'     - 退出标注
+# 本地浏览器通过SSH隧道访问
+ssh -L 5000:localhost:5000 <your-server>
+# 然后打开 http://localhost:5000
 ```
+
+**标注流程（每帧）：**
+1. 第一次点击 → 标记**左夹爪**中心（蓝色显示）
+2. 第二次点击 → 标记**右夹爪**中心（红色显示）
+3. 按 `S` 保存两个标注 | `N` 跳过 | `C` 清除重标
+
+**COCO类别：**
+- `category_id=1` → `left_gripper`（左臂夹爪）
+- `category_id=2` → `right_gripper`（右臂夹爪）
+
+**BBox大小：** 160×160 像素（以质心为中心）
 
 **输出：**
 - `annotations/gripper_annotations.json` - COCO格式标注
 - `annotations/images/` - 标注图像（PNG格式）
 
-### 2. 训练DETR Gripper检测器
+#### 备用：自动采样（仅用于快速验证，不推荐用于训练）
+
+```bash
+# 自动采样 + HSV检测（准确率低，需人工复核）
+python3 annotate_gripper.py --auto-sample --n-episodes 30 --frames-per-ep 5
+```
+
+### 2. 训练DETR双夹爪检测器
 
 ```bash
 # 基础训练（50 epochs）
@@ -61,12 +83,13 @@ python3 train_detr_gripper.py --epochs 50 --batch-size 4 --lr 5e-5 --gpu 0
 ```
 
 **训练配置：**
-- 架构：facebook/detr-resnet-50
-- 类别数：1（仅gripper）
+- 架构：DETR + ResNet-50 backbone（本地初始化，无需网络）
+- 类别数：**2**（class 1=left_gripper，class 2=right_gripper）
 - 优化器：AdamW (lr=1e-4, weight_decay=1e-4)
 - 调度器：CosineAnnealingLR
 - 数据划分：80% train / 20% val
-- 数据增强：水平翻转
+- 数据增强：水平翻转（同步更新bbox坐标）
+- 建议标注量：**每类至少50张**（共100张以上）
 
 **输出：**
 - `models/detr_gripper/best/` - 最佳验证loss模型
@@ -106,10 +129,10 @@ python3 vision_pipeline.py --episode 0 --detr-only --gpu 0
       {"frame": 3, "cx": 322.1, "cy": 242.3}
     ]
   },
-  "gripper_trace_2d": [
-    {"frame": 0, "cx": 640.0, "cy": 360.0},
-    {"frame": 1, "cx": 638.5, "cy": 358.2}
-  ]
+  "gripper_trace_2d": {
+    "left":  [{"frame": 0, "cx": 580.0, "cy": 360.0}, ...],
+    "right": [{"frame": 0, "cx": 700.0, "cy": 355.0}, ...]
+  }
 }
 ```
 
@@ -131,7 +154,7 @@ python3 label_hierarchy.py --all --use-vision-cache
 **6层级输出：**
 1. **task** - 任务描述
 2. **subtask** - 子任务分解
-3. **gripper_trace** - Gripper轨迹（2D像素坐标）
+3. **gripper_trace** - 双夹爪轨迹（left/right各自的2D像素坐标序列）
 4. **points** - 关键动作点
 5. **atomic_motions** - 原子动作序列
 6. **combinations** - 动作组合
@@ -151,12 +174,13 @@ python3 label_hierarchy.py --all --use-vision-cache
 - **模型路径：** `facebook/sam2-hiera-large`
 - **采样率：** 每3帧采样1次（30fps → 10fps）
 
-### DETR
-- **功能：** Gripper检测
+### DETR（双夹爪）
+- **功能：** 同时检测左右两个夹爪
 - **输入：** 单帧RGB图像
-- **输出：** 边界框 → 质心坐标
+- **输出：** `{"left": (cx, cy), "right": (cx, cy)}`（每帧各自的质心坐标）
+- **类别：** class 1=left_gripper，class 2=right_gripper
 - **置信度阈值：** 0.5
-- **Fallback：** HSV颜色检测（当模型未训练时）
+- **Fallback：** HSV颜色检测（当模型未训练时，按x坐标分配左右）
 
 ## 环境要求
 
@@ -166,7 +190,7 @@ python3 label_hierarchy.py --all --use-vision-cache
 # transformers 5.5.4
 # timm 1.0.26
 
-pip install transformers torch torchvision timm pandas opencv-python pillow
+pip install transformers torch torchvision timm pandas opencv-python pillow flask
 ```
 
 ## 数据集路径
@@ -174,6 +198,7 @@ pip install transformers torch torchvision timm pandas opencv-python pillow
 - **视频：** `/mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_UDAS/videos/`
 - **Parquet：** `/mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_UDAS/data/`
 - **元数据：** `/mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_UDAS/meta/episodes.jsonl`
+- **相机名称：** `cam_high`、`cam_left_wrist`、`cam_right_wrist`
 
 ## 性能优化
 
@@ -201,30 +226,31 @@ detr.detect_episode(episode_idx, sample_step=1)
 
 ### 网络隔离环境
 Docker容器无网络访问时，模型已配置为离线模式：
-- DETR使用本地配置初始化（无需下载）
+- DETR使用本地 `DetrConfig` 初始化（无需下载权重）
 - Molmo/SAM2需提前下载到共享缓存：`/mnt/vepfs01/output/cache/huggingface/hub/`
 
 ### HSV Fallback
-DETR模型未训练时自动使用HSV检测：
+DETR模型未训练时自动使用HSV检测（仅供调试，精度低）：
 ```python
-# 检测灰色金属gripper
+# 检测灰色金属gripper，按x坐标分配左右
 hsv_range = ([0, 0, 30], [180, 60, 160])
 roi = frame[h//3:, w//4:3*w//4]  # 下方中心区域
+# 最大两个blob：x较小的为left，x较大的为right
 ```
 
-### 标注数据不足
-建议至少100张标注图像，当前已有150张。如需更多：
-```bash
-python3 annotate_gripper.py --auto-sample --n-episodes 50 --frames-per-ep 5
-```
+### 标注质量
+- **不要使用自动HSV标注结果直接训练**，准确率极低
+- 建议通过 `web_annotate.py` 进行全手动标注
+- 每个episode至少标注5帧，覆盖pick/place的不同阶段
+- 确保左右夹爪都有足够的标注样本（各50张以上）
 
 ## 论文参考
 
 基于论文 "Steerable Vision-Language-Action Policies" 的数据生成方法：
 - Molmo-7B用于物体定位（替代手工HSV检测）
 - SAM2确保时序一致性（避免ID切换）
-- DETR轻量化gripper检测（100张标注即可训练）
+- DETR轻量化双夹爪检测（手动标注100张即可训练）
 
 ## 联系方式
 
-问题反馈：klayzhou@example.com
+问题反馈：klayzhou@spirit-ai.com

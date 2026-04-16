@@ -211,7 +211,7 @@ def auto_annotate_mode(n_episodes: int = 30, frames_per_ep: int = 5,
                 "height":      h,
                 "episode_idx": ep_idx,
                 "frame_idx":   fid,
-                "bbox":        [cx - 20, cy - 20, 40, 40],  # [x, y, w, h] COCO format
+                "bbox":        [cx - 80, cy - 80, 160, 160],  # [x, y, w, h] COCO format
                 "centroid":    [cx, cy],
                 "auto":        True,
             })
@@ -333,7 +333,7 @@ def main():
                         "height":      h,
                         "episode_idx": ep_idx,
                         "frame_idx":   fid,
-                        "bbox":        [cx - 20, cy - 20, 40, 40],
+                        "bbox":        [cx - 80, cy - 80, 160, 160],
                         "centroid":    [cx, cy],
                         "auto":        False,
                     })

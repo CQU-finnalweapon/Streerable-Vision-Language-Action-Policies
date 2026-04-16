@@ -5,12 +5,15 @@ Replaces HSV-based detection with model-based approach:
 
   1. Molmo-7B-D-0924  — predicts 2D pixel coords of objects in first frame
   2. SAM 2            — propagates object masks temporally across all frames
-  3. DETR             — detects gripper centroid in every frame (2D pixel coords)
+  3. DETR             — detects both grippers (left + right) in every frame
 
 Output per episode:
   {
     "episode_index": int,
-    "gripper_trace_2d": [{"frame": int, "cx": float, "cy": float}, ...],
+    "gripper_trace_2d": {
+      "left":  [{"frame": int, "cx": float, "cy": float}, ...],
+      "right": [{"frame": int, "cx": float, "cy": float}, ...]
+    },
     "object_tracks": {
       "color_name": [{"frame": int, "cx": float, "cy": float, "mask_rle": ...}, ...]
     }
@@ -45,6 +48,9 @@ FPS           = 30
 
 # Confidence threshold for DETR gripper detection
 DETR_CONF_THRESH = 0.5
+
+# DETR class labels for dual-arm gripper
+GRIPPER_LABELS = {1: "left", 2: "right"}
 
 # Colors to track (must match task description vocabulary)
 TRACK_COLORS = ["red", "green", "blue", "yellow", "teal", "orange", "purple", "pink"]
@@ -285,7 +291,8 @@ class SAM2Tracker:
 
 class DETRGripperDetector:
     """
-    Uses fine-tuned DETR to detect gripper centroid in 2D pixel space.
+    Uses fine-tuned DETR to detect both gripper centroids (left + right) in 2D pixel space.
+    The model is trained with 2 classes: 1=left_gripper, 2=right_gripper.
     Falls back to HSV-based detection if DETR model not yet trained.
     """
 
@@ -306,15 +313,15 @@ class DETRGripperDetector:
             print("[DETR] No trained model found — using HSV fallback.")
             print(f"       Train with: python3 train_detr_gripper.py")
 
-    def detect(self, frame_bgr: np.ndarray) -> Optional[tuple[float, float]]:
+    def detect(self, frame_bgr: np.ndarray) -> dict[str, Optional[tuple[float, float]]]:
         """
-        Returns (cx, cy) of gripper centroid in pixel space, or None.
+        Returns {"left": (cx, cy) or None, "right": (cx, cy) or None}
         """
         if self.model is not None:
             return self._detect_detr(frame_bgr)
         return self._detect_hsv(frame_bgr)
 
-    def _detect_detr(self, frame_bgr: np.ndarray) -> Optional[tuple[float, float]]:
+    def _detect_detr(self, frame_bgr: np.ndarray) -> dict[str, Optional[tuple[float, float]]]:
         from PIL import Image
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         pil_img   = Image.fromarray(frame_rgb)
@@ -326,23 +333,37 @@ class DETRGripperDetector:
         with torch.no_grad():
             outputs = self.model(**inputs)
 
-        # Post-process
         target_sizes = torch.tensor([[h, w]], device=self.device)
         results = self.processor.post_process_object_detection(
             outputs, threshold=DETR_CONF_THRESH, target_sizes=target_sizes)[0]
 
+        detections = {"left": None, "right": None}
+
         if len(results["boxes"]) == 0:
-            return None
+            return detections
 
-        # Pick highest-confidence detection
-        best_idx = results["scores"].argmax().item()
-        box      = results["boxes"][best_idx].cpu().numpy()
-        cx = (box[0] + box[2]) / 2.0
-        cy = (box[1] + box[3]) / 2.0
-        return (float(cx), float(cy))
+        boxes  = results["boxes"].cpu().numpy()
+        scores = results["scores"].cpu().numpy()
+        labels = results["labels"].cpu().numpy()
 
-    def _detect_hsv(self, frame_bgr: np.ndarray) -> Optional[tuple[float, float]]:
-        """HSV fallback for gripper detection."""
+        # For each gripper class, pick the highest-confidence detection
+        for label_id, arm in GRIPPER_LABELS.items():
+            mask = labels == label_id
+            if not mask.any():
+                continue
+            best_idx = scores[mask].argmax()
+            box = boxes[mask][best_idx]
+            cx = (box[0] + box[2]) / 2.0
+            cy = (box[1] + box[3]) / 2.0
+            detections[arm] = (float(cx), float(cy))
+
+        return detections
+
+    def _detect_hsv(self, frame_bgr: np.ndarray) -> dict[str, Optional[tuple[float, float]]]:
+        """
+        HSV fallback: detect up to 2 largest gray blobs as left/right gripper.
+        Left/right is assigned by x-coordinate (smaller x = left in image).
+        """
         hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv,
                            np.array([0, 0, 30], dtype=np.uint8),
@@ -354,31 +375,49 @@ class DETRGripperDetector:
         roi = cv2.morphologyEx(roi, cv2.MORPH_OPEN, kernel)
         roi = cv2.morphologyEx(roi, cv2.MORPH_CLOSE, kernel)
         contours, _ = cv2.findContours(roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not contours:
-            return None
-        largest = max(contours, key=cv2.contourArea)
-        if cv2.contourArea(largest) < 500:
-            return None
-        x, y, bw, bh = cv2.boundingRect(largest)
-        return (float(x + bw / 2), float(y + bh / 2))
+
+        detections = {"left": None, "right": None}
+        valid = [c for c in contours if cv2.contourArea(c) >= 500]
+        if not valid:
+            return detections
+
+        # Sort by area descending, take top 2
+        valid = sorted(valid, key=cv2.contourArea, reverse=True)[:2]
+        centroids = []
+        for c in valid:
+            x, y, bw, bh = cv2.boundingRect(c)
+            centroids.append((float(x + bw / 2), float(y + bh / 2)))
+
+        # Assign left/right by x-coordinate
+        centroids.sort(key=lambda p: p[0])
+        if len(centroids) >= 1:
+            detections["left"] = centroids[0]
+        if len(centroids) >= 2:
+            detections["right"] = centroids[1]
+
+        return detections
 
     def detect_episode(self, episode_idx: int,
                         camera: str = "cam_high",
                         sample_step: int = 1
-                        ) -> list[dict]:
+                        ) -> dict[str, list[dict]]:
         """
-        Run gripper detection on every frame of an episode.
-        Returns [{"frame": int, "cx": float, "cy": float}, ...]
+        Run dual-gripper detection on every frame of an episode.
+        Returns {
+          "left":  [{"frame": int, "cx": float, "cy": float}, ...],
+          "right": [{"frame": int, "cx": float, "cy": float}, ...]
+        }
         """
-        results = []
+        results: dict[str, list[dict]] = {"left": [], "right": []}
         for fid, frame in iter_video_frames(episode_idx, camera, step=sample_step):
-            centroid = self.detect(frame)
-            if centroid is not None:
-                results.append({
-                    "frame": fid,
-                    "cx":    centroid[0],
-                    "cy":    centroid[1],
-                })
+            detections = self.detect(frame)
+            for arm in ("left", "right"):
+                if detections[arm] is not None:
+                    results[arm].append({
+                        "frame": fid,
+                        "cx":    detections[arm][0],
+                        "cy":    detections[arm][1],
+                    })
         return results
 
 
@@ -414,16 +453,18 @@ def process_episode(episode_idx: int,
     object_tracks = sam2.track_objects(episode_idx, seed_points, camera=camera)
     print(f"    Tracked {sum(len(v) for v in object_tracks.values())} detections")
 
-    print(f"  [Episode {episode_idx}] Step 3: DETR gripper detection...")
+    print(f"  [Episode {episode_idx}] Step 3: DETR dual-gripper detection...")
     gripper_trace = detr.detect_episode(episode_idx, camera=camera)
-    print(f"    Detected gripper in {len(gripper_trace)} frames")
+    left_count  = len(gripper_trace["left"])
+    right_count = len(gripper_trace["right"])
+    print(f"    Left gripper: {left_count} frames, Right gripper: {right_count} frames")
 
     return {
         "episode_index":   episode_idx,
         "task":            task_description,
         "seed_points":     {k: list(v) for k, v in seed_points.items()},
         "object_tracks":   object_tracks,
-        "gripper_trace_2d": gripper_trace,
+        "gripper_trace_2d": gripper_trace,  # {"left": [...], "right": [...]}
     }
 
 
