@@ -2,6 +2,28 @@
 
 基于 "Steerable Vision-Language-Action Policies" 论文的视觉处理流程，用于 Sort_out_toy_UDAS 数据集的6层级标签生成。
 
+## 项目结构
+
+```
+data_preparation/
+├── DETR_training_tools/          # DETR训练工具集
+│   ├── sample_training_frames.py    # 从40个数据集采样训练帧
+│   ├── resize_training_frames.py    # 统一resize到640x480
+│   ├── web_annotate.py              # Web标注工具（拖拽画框）
+│   ├── annotate_gripper.py          # 自动HSV标注（不推荐）
+│   ├── manual_annotate.py           # CLI标注工具
+│   ├── train_detr_gripper.py        # DETR训练脚本
+│   └── training_frames/             # 195张训练图片（640x480）
+├── annotations/
+│   ├── gripper_annotations.json     # COCO格式标注
+│   └── images/                      # 标注图像
+├── vision_pipeline.py               # 完整视觉流程（Molmo+SAM2+DETR）
+├── label_hierarchy.py               # 6层级标签生成
+├── prepare_dataset.py               # 数据集准备工具
+├── subtask_decompose.py             # 子任务分解
+└── README.md
+```
+
 ## 架构概览
 
 采用三模型级联架构：
@@ -12,22 +34,71 @@
 
 输出格式：PaliGemma `<loc>` token序列（2D像素坐标）
 
-## 目录结构
+## 训练数据集
 
+DETR训练数据覆盖4种夹爪类型，共40个数据集路径，每个路径随机抽取1段视频的5帧，共195张图片（已统一resize到640x480）。
+
+### 数据采样
+
+```bash
+cd DETR_training_tools
+
+# 从40个路径中采样195张图片
+python3 sample_training_frames.py
+
+# 统一resize到640x480
+python3 resize_training_frames.py
 ```
-data_preparation/
-├── web_annotate.py           # 双夹爪Web标注工具（推荐）
-├── annotate_gripper.py       # 自动采样/HSV标注工具
-├── train_detr_gripper.py     # DETR训练脚本
-├── vision_pipeline.py        # 完整视觉流程（Molmo+SAM2+DETR）
-├── label_hierarchy.py        # 6层级标签生成主流程
-├── annotations/
-│   ├── gripper_annotations.json  # COCO格式标注
-│   └── images/                   # 标注图像
-└── models/
-    └── detr_gripper/
-        └── best/                 # 训练好的DETR模型
-```
+
+输出目录：`DETR_training_tools/training_frames/`
+元数据：`DETR_training_tools/training_frames/sampling_metadata.json`
+
+### 数据来源（40个路径）
+
+**旧夹爪（10个）**
+- `202510_all_WB/20250918_Snacks_PlaceOnSnackTable_V1_Moz1WB`
+- `202510_all_base/20251103_VLN_PushChair_office_V4_Moz1Base_1103`
+- `202510_all_base/20251104_VLN_LightUp_Moz1Base_1103`
+- `insert/20251217_insert_series_836_840_864_886_893`
+- `InsertStrawIntoBottle/20250728_moz1_Y_multi_task_insert_straw_into_bottle_p2`
+- `InsertStrawIntoBottle/20250728_moz1_Y_multi_task_insert_straw_into_bottle_p4`
+- `Microwave/20251013_Microwave_artificial_dagger_Moz1WB`
+- `Microwave/20251027_Microwave_putandtake_v2_Moz1WB_repull`
+- `OpenUmbrella/20250827_OpenUmbrella_moz1`
+- `OrganizePencilCase/20250902_OrganizePencilCase_PutItemsInCase_Moz1`
+
+**旧夹爪UDAS（10个）**
+- `OpenPen/20250827_OpenPen_HRPI2`
+- `oldscene/20251212_oldscene_test_exploratory_HRPI`
+- `newscene/20251209_newscene_exploratory_HRPI_6k_annotated`
+- `InsertFlower/20250826_InsertFlower_HRPI2`
+- `insert/20251013to17_insert_HRPI`
+- `HeightGenralization/20250901_HeightGenralization_PickPlace hrpi-dc04_hrpi2`
+- `HeightGenralization/20250901_HeightGenralization_PickPlace hrpi-dc16_hrpi2`
+- `exploratory/20251128_exploratory_HRPI_480p_raw_v1`
+- `FoldClothes/20250813_FoldClothes_Adjust_HRPI`（路径异常，已跳过）
+- `202510_finetune/20251021to27_insert_HRPI`
+
+**新夹爪（10个）**
+- `/mnt/vepfs01/output/klayzhou/datasets/20260330_basketball_NewGripper_Moz1WB`
+- `/mnt/vepfs01/output/klayzhou/datasets/DrawerPNP/20260316_DrawerPNP_NewGripper_Moz1WB`
+- `/mnt/vepfs01/output/klayzhou/datasets/PickPlaceEverything_Moz1` (chunk-000/001/002)
+- `/mnt/vepfs01/output/klayzhou/datasets/PickPlaceONLY_Moz1`
+- `/mnt/vepfs01/output/klayzhou/datasets/splitplate4/20260312_splitplate_UDAS`
+- `/mnt/vepfs01/output/klayzhou/datasets/PickPlaceONLY_Moz1_cjb`
+- `TossToyIntoBox/20251204_TossToyIntoBox_Toss_Moz1WB`
+- `ToggleZipLamp/20250807_ToggleZipLamp_moz1_p1`
+
+**新夹爪UDAS（10个）**
+- `/mnt/vepfs01/output/klayzhou/datasets/20260330_BlockSorting_UDAS`
+- `/mnt/vepfs01/output/klayzhou/datasets/PickPlaceEverything_UDAS` (chunk-000/001)
+- `/mnt/vepfs01/output/klayzhou/datasets/SkewerFruit_UDAS`
+- `/mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_UDAS`
+- `/mnt/vepfs01/output/klayzhou/datasets/Splitplate_all_UDAS`
+- `UDAS_raw/3588_MovePickPlace_filtered`
+- `UDAS_raw/Peninpenhold`
+- `UDAS_raw/VLNSandbag_world`
+- `UDAS_raw/WipeTable_give_z`
 
 ## 使用流程
 
@@ -35,14 +106,14 @@ data_preparation/
 
 > **强烈建议使用手动标注（`web_annotate.py`）**
 >
-> 自动HSV检测（`annotate_gripper.py --auto-sample`）在实际测试中准确率极低：
-> 机器人夹爪颜色与背景相近，HSV阈值无法可靠区分，导致标注全部错误。
+> 自动HSV检测准确率极低，夹爪颜色与背景相近无法可靠区分。
 > **请勿依赖自动标注结果直接训练DETR。**
 
-#### 推荐：Web手动标注（双夹爪）
+#### 推荐：Web手动标注（拖拽画框，双夹爪）
 
 ```bash
 # 在服务器上启动
+cd DETR_training_tools
 python3 web_annotate.py
 
 # 本地浏览器通过SSH隧道访问
@@ -51,15 +122,14 @@ ssh -L 5000:localhost:5000 <your-server>
 ```
 
 **标注流程（每帧）：**
-1. 第一次点击 → 标记**左夹爪**中心（蓝色显示）
-2. 第二次点击 → 标记**右夹爪**中心（红色显示）
-3. 按 `S` 保存两个标注 | `N` 跳过 | `C` 清除重标
+1. 按 `L` 切换到左夹爪模式（蓝色）→ 在图像上**拖拽**画出左夹爪边界框
+2. 按 `R` 切换到右夹爪模式（红色）→ 拖拽画出右夹爪边界框
+3. 拖动框体可移动位置，拖动角点/边缘可调整大小
+4. 按 `S` 保存 | `N` 跳过 | `C` 清除 | `Del` 删除选中框
 
 **COCO类别：**
 - `category_id=1` → `left_gripper`（左臂夹爪）
 - `category_id=2` → `right_gripper`（右臂夹爪）
-
-**BBox大小：** 160×160 像素（以质心为中心）
 
 **输出：**
 - `annotations/gripper_annotations.json` - COCO格式标注
@@ -68,6 +138,7 @@ ssh -L 5000:localhost:5000 <your-server>
 #### 备用：自动采样（仅用于快速验证，不推荐用于训练）
 
 ```bash
+cd DETR_training_tools
 # 自动采样 + HSV检测（准确率低，需人工复核）
 python3 annotate_gripper.py --auto-sample --n-episodes 30 --frames-per-ep 5
 ```
@@ -75,6 +146,8 @@ python3 annotate_gripper.py --auto-sample --n-episodes 30 --frames-per-ep 5
 ### 2. 训练DETR双夹爪检测器
 
 ```bash
+cd DETR_training_tools
+
 # 基础训练（50 epochs）
 python3 train_detr_gripper.py --epochs 50 --batch-size 4 --gpu 0
 

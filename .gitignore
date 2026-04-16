@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 *.pyo
 annotations/images/
+annotations/viz/
 models/
 vision_cache/
 output/
@@ -9,3 +10,5 @@ output_labels/
 output_subtasks/
 batch_process.log
 *.log
+DETR_training_tools/training_frames/
+sample_frame.png
