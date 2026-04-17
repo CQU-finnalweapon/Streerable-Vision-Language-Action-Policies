@@ -17,6 +17,7 @@ data_preparation/
 ├── annotations/
 │   ├── gripper_annotations.json     # COCO格式标注
 │   └── images/                      # 标注图像
+├── test_vision_viz.py               # Molmo + SAM2可视化测试脚本
 ├── vision_pipeline.py               # 完整视觉流程（Molmo+SAM2+DETR）
 ├── label_hierarchy.py               # 6层级标签生成
 ├── prepare_dataset.py               # 数据集准备工具
@@ -211,7 +212,33 @@ python3 vision_pipeline.py --episode 0 --detr-only --gpu 0
 
 保存位置：`vision_cache/episode_XXXXXX.json`
 
-### 4. 生成6层级标签
+### 4. 运行可视化测试
+
+`test_vision_viz.py` 用于单独验证 Molmo 首帧定位和 SAM2 跟踪效果，并将结果直接保存为 PNG。
+
+```bash
+# 仅运行 Molmo 首帧定位
+python3 test_vision_viz.py --gpu 0 --molmo-only
+
+# 使用已有 seed points 仅运行 SAM2
+python3 test_vision_viz.py --gpu 0 --sam-only --seed-json viz_output/molmo_seed_points.json
+
+# 完整流程
+python3 test_vision_viz.py --gpu 0
+```
+
+**输出：**
+- `viz_output/molmo_ep000000_frame0.png` - Molmo 首帧定位可视化
+- `viz_output/molmo_seed_points.json` - Molmo 输出的种子点
+- `viz_output/sam2_ep000000_frameXXXX.png` - SAM2 多帧跟踪可视化
+- `viz_output/sam2_tracks.json` - SAM2 轨迹结果
+
+**说明：**
+- 脚本默认读取本地模型目录 `models/Molmo-7B-D-0924` 和 `models/sam2-hiera-large`
+- 若 CUDA 不可用，会自动回退到 CPU；SAM2 可运行，但 Molmo 7B 在 CPU 上会非常慢
+- 当前脚本兼容离线环境，不依赖 Hugging Face 在线下载
+
+### 5. 生成6层级标签
 
 ```bash
 # 单个episode
@@ -238,13 +265,13 @@ python3 label_hierarchy.py --all --use-vision-cache
 - **功能：** 首帧物体定位
 - **输入：** RGB图像 + 文本提示（"Point to the red toy"）
 - **输出：** `<point x="..." y="...">` 格式（百分比坐标）
-- **模型路径：** `allenai/Molmo-7B-D-0924`
+- **本地模型路径：** `models/Molmo-7B-D-0924`
 
 ### SAM 2
 - **功能：** 时序mask传播
 - **输入：** 视频帧序列 + 首帧种子点
 - **输出：** 每帧的分割mask（计算质心得到2D坐标）
-- **模型路径：** `facebook/sam2-hiera-large`
+- **本地模型路径：** `models/sam2-hiera-large`
 - **采样率：** 每3帧采样1次（30fps → 10fps）
 
 ### DETR（双夹爪）
@@ -259,8 +286,8 @@ python3 label_hierarchy.py --all --use-vision-cache
 
 ```bash
 # Python 3.10+
-# PyTorch 2.6.0+cu124
-# transformers 5.5.4
+# PyTorch 2.9.1+cu128
+# transformers 4.57.6
 # timm 1.0.26
 
 pip install transformers torch torchvision timm pandas opencv-python pillow flask
@@ -300,7 +327,7 @@ detr.detect_episode(episode_idx, sample_step=1)
 ### 网络隔离环境
 Docker容器无网络访问时，模型已配置为离线模式：
 - DETR使用本地 `DetrConfig` 初始化（无需下载权重）
-- Molmo/SAM2需提前下载到共享缓存：`/mnt/vepfs01/output/cache/huggingface/hub/`
+- Molmo/SAM2需提前放到本地模型目录：`data_preparation/models/`
 
 ### HSV Fallback
 DETR模型未训练时自动使用HSV检测（仅供调试，精度低）：

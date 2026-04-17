@@ -25,12 +25,12 @@ import numpy as np
 
 app = Flask(__name__)
 
-ANN_DIR   = Path("/mnt/vepfs01/output/klayzhou/data_preparation/annotations")
+ANN_DIR   = Path(__file__).parent / "annotations"
 IMG_DIR   = ANN_DIR / "images"
 JSON_PATH = ANN_DIR / "gripper_annotations.json"
 
 # Training frames directory
-FRAMES_DIR = Path("/mnt/vepfs01/output/klayzhou/data_preparation/training_frames")
+FRAMES_DIR = Path(__file__).parent / "training_frames"
 
 # Load or create annotations
 if JSON_PATH.exists():
