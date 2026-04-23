@@ -38,6 +38,9 @@ import cv2
 import torch
 from pathlib import Path
 from typing import Optional
+from transformers import GenerationConfig
+
+from detr_gripper_utils import DualGripperDETR, TemporalDetectionSmoother
 
 DATASET_ROOT  = Path("/mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_UDAS")
 OUTPUT_DIR    = Path("/mnt/vepfs01/output/klayzhou/data_preparation/vision_cache")
@@ -48,9 +51,6 @@ FPS           = 30
 
 # Confidence threshold for DETR gripper detection
 DETR_CONF_THRESH = 0.5
-
-# DETR class labels for dual-arm gripper
-GRIPPER_LABELS = {1: "left", 2: "right"}
 
 # Colors to track (must match task description vocabulary)
 TRACK_COLORS = ["red", "green", "blue", "yellow", "teal", "orange", "purple", "pink"]
@@ -122,6 +122,9 @@ class MolmoLocalizer:
 
     Molmo outputs coordinates in <point x="..." y="..."> format
     where x, y are percentages of image width/height.
+
+    Paper's approach: Use Molmo to discover task-relevant objects,
+    then localize them for SAM2 seed points.
     """
 
     def __init__(self, device: str = "cuda:0"):
@@ -140,6 +143,57 @@ class MolmoLocalizer:
         self.model.eval()
         self.device = device
         print("[Molmo] Ready.")
+
+    def discover_objects(self, frame_bgr: np.ndarray,
+                         task_description: str) -> list[str]:
+        """
+        Paper's approach: Ask Molmo to identify task-relevant objects.
+
+        Given task description, ask Molmo what objects are visible
+        that are relevant to the task. Returns list of object names.
+        """
+        from PIL import Image
+        import re
+
+        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        pil_img = Image.fromarray(frame_rgb)
+
+        # Ask Molmo to enumerate relevant objects
+        prompt = (
+            f"Task: {task_description}\n"
+            f"What objects in this image are relevant to this task? "
+            f"List each object with its color, one per line. "
+            f"Format: 'color object' (e.g., 'red toy', 'blue plate')."
+        )
+
+        inputs = self.processor.process(
+            images=[pil_img],
+            text=prompt
+        )
+        inputs = {k: v.to(self.device).unsqueeze(0) if isinstance(v, torch.Tensor)
+                  else v for k, v in inputs.items()}
+
+        with torch.inference_mode():
+            output = self.model.generate_from_batch(
+                inputs,
+                GenerationConfig(max_new_tokens=200, stop_strings="<|endoftext|>"),
+                tokenizer=self.processor.tokenizer
+            )
+
+        response = self.processor.tokenizer.decode(output[0], skip_special_tokens=True)
+
+        # Parse object names from response
+        # Expected format: lines like "red toy", "blue plate", etc.
+        objects = []
+        for line in response.split('\n'):
+            line = line.strip().lower()
+            # Match "color object" pattern
+            match = re.match(r'^([a-z]+)\s+(toy|plate|object)s?$', line)
+            if match:
+                color, obj_type = match.groups()
+                objects.append(f"{color} {obj_type}")
+
+        return objects
 
     def localize(self, frame_bgr: np.ndarray,
                   object_names: list[str]) -> dict[str, tuple[float, float]]:
@@ -298,63 +352,38 @@ class DETRGripperDetector:
 
     def __init__(self, device: str = "cuda:0"):
         self.device = device
-        self.model     = None
-        self.processor = None
+        self.detector = None
+        self.temporal_smoother = None
 
         if DETR_MODEL.exists():
-            from transformers import DetrForObjectDetection, DetrImageProcessor
             print(f"[DETR] Loading fine-tuned model from {DETR_MODEL}...")
-            self.processor = DetrImageProcessor.from_pretrained(str(DETR_MODEL))
-            self.model     = DetrForObjectDetection.from_pretrained(str(DETR_MODEL))
-            self.model.to(device)
-            self.model.eval()
+            self.detector = DualGripperDETR(model_path=DETR_MODEL, device=device)
+            self.temporal_smoother = TemporalDetectionSmoother(class_names=self.detector.class_names)
             print("[DETR] Ready.")
         else:
             print("[DETR] No trained model found — using HSV fallback.")
             print(f"       Train with: python3 train_detr_gripper.py")
 
-    def detect(self, frame_bgr: np.ndarray) -> dict[str, Optional[tuple[float, float]]]:
+    def detect(self, frame_bgr: np.ndarray, use_temporal: bool = False) -> dict[str, Optional[tuple[float, float]]]:
         """
         Returns {"left": (cx, cy) or None, "right": (cx, cy) or None}
         """
-        if self.model is not None:
-            return self._detect_detr(frame_bgr)
+        if self.detector is not None:
+            return self._detect_detr(frame_bgr, use_temporal=use_temporal)
         return self._detect_hsv(frame_bgr)
 
-    def _detect_detr(self, frame_bgr: np.ndarray) -> dict[str, Optional[tuple[float, float]]]:
-        from PIL import Image
-        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        pil_img   = Image.fromarray(frame_rgb)
-        h, w      = frame_bgr.shape[:2]
-
-        inputs  = self.processor(images=pil_img, return_tensors="pt")
-        inputs  = {k: v.to(self.device) for k, v in inputs.items()}
-
-        with torch.no_grad():
-            outputs = self.model(**inputs)
-
-        target_sizes = torch.tensor([[h, w]], device=self.device)
-        results = self.processor.post_process_object_detection(
-            outputs, threshold=DETR_CONF_THRESH, target_sizes=target_sizes)[0]
-
+    def _detect_detr(self, frame_bgr: np.ndarray, use_temporal: bool = False) -> dict[str, Optional[tuple[float, float]]]:
         detections = {"left": None, "right": None}
 
-        if len(results["boxes"]) == 0:
-            return detections
+        prediction = self.detector.predict(frame_bgr, threshold=DETR_CONF_THRESH)
+        if use_temporal and self.temporal_smoother is not None:
+            prediction = self.temporal_smoother.update(prediction)
 
-        boxes  = results["boxes"].cpu().numpy()
-        scores = results["scores"].cpu().numpy()
-        labels = results["labels"].cpu().numpy()
-
-        # For each gripper class, pick the highest-confidence detection
-        for label_id, arm in GRIPPER_LABELS.items():
-            mask = labels == label_id
-            if not mask.any():
+        for class_name, arm in (("left_gripper", "left"), ("right_gripper", "right")):
+            best_detection = prediction["best_by_class"].get(class_name)
+            if best_detection is None:
                 continue
-            best_idx = scores[mask].argmax()
-            box = boxes[mask][best_idx]
-            cx = (box[0] + box[2]) / 2.0
-            cy = (box[1] + box[3]) / 2.0
+            cx, cy = best_detection["center_xy"]
             detections[arm] = (float(cx), float(cy))
 
         return detections
@@ -409,8 +438,11 @@ class DETRGripperDetector:
         }
         """
         results: dict[str, list[dict]] = {"left": [], "right": []}
+        if self.temporal_smoother is not None:
+            self.temporal_smoother.reset()
+
         for fid, frame in iter_video_frames(episode_idx, camera, step=sample_step):
-            detections = self.detect(frame)
+            detections = self.detect(frame, use_temporal=True)
             for arm in ("left", "right"):
                 if detections[arm] is not None:
                     results[arm].append({
@@ -438,16 +470,19 @@ def process_episode(episode_idx: int,
     if first_frame is None:
         raise RuntimeError(f"Cannot read first frame of episode {episode_idx}")
 
-    # Filter object names by task description (paper's approach)
-    task_lower = task_description.lower()
-    objects_to_find = []
-    for color in TRACK_COLORS:
-        if color in task_lower or True:  # include all colors for toy sorting task
-            objects_to_find.append(f"{color} toy")
-            objects_to_find.append(f"{color} plate")
+    # Paper's approach: Use Molmo to discover task-relevant objects
+    print(f"    Discovering objects from task: '{task_description}'")
+    objects_to_find = molmo.discover_objects(first_frame, task_description)
+    print(f"    Molmo discovered {len(objects_to_find)} objects: {objects_to_find}")
+
+    # If discovery returns nothing, fall back to common objects
+    if not objects_to_find:
+        print("    Warning: No objects discovered, using fallback list")
+        objects_to_find = ["red toy", "blue toy", "green toy", "yellow toy",
+                          "red plate", "blue plate", "green plate", "yellow plate"]
 
     seed_points = molmo.localize(first_frame, objects_to_find)
-    print(f"    Found {len(seed_points)} objects: {list(seed_points.keys())}")
+    print(f"    Localized {len(seed_points)} objects: {list(seed_points.keys())}")
 
     print(f"  [Episode {episode_idx}] Step 2: SAM2 temporal tracking...")
     object_tracks = sam2.track_objects(episode_idx, seed_points, camera=camera)

@@ -1,8 +1,8 @@
 """
 python train_detr_gripper.py \
-  --pretrained-path /mnt/models/detr-resnet-50 \
-  --epochs 50 \
-  --batch-size 4 \
+  --pretrained-path /mnt/vepfs01/output/klayzhou/data_preparation/models/detr-resnet-50 \
+  --epochs 200 \
+  --batch-size 8 \
   --freeze-backbone
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image
 
 ANN_DIR   = Path("/mnt/vepfs01/output/klayzhou/data_preparation/DETR_training_tools/annotations")
-MODEL_DIR = Path("/mnt/vepfs01/output/klayzhou/data_preparation/models/detr_gripper")
+MODEL_DIR = Path("/mnt/vepfs01/output/klayzhou/data_preparation/models/detr_gripper_v2")
 
 
 # ─── Dataset ─────────────────────────────────────────────────────────────────
@@ -100,8 +100,8 @@ def train(args):
     device = torch.device(f"cuda:{args.gpu}" if torch.cuda.is_available() else "cpu")
     print(f"[INFO] Using device: {device}")
 
-    # 1. 加载标注
-    with open(ANN_DIR / "gripper_annotations.json") as f:
+    # 1. 加载标注（使用新标注的backup文件）
+    with open(ANN_DIR / "gripper_annotations_backup.json") as f:
         coco = json.load(f)
 
     # 2. 划分数据集 (80/20)
