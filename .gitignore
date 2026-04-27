@@ -12,3 +12,5 @@ batch_process.log
 *.log
 DETR_training_tools/training_frames/
 sample_frame.png
+viz_output/
+create_video_from_frames.py
