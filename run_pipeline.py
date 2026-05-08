@@ -195,11 +195,12 @@ class MolmoRunner:
             f"{task_obj_hint}"
             f"What objects ON THE TABLE OR IN THE WORKSPACE are relevant to this task? "
             f"Focus especially on the objects mentioned in the task description above. "
+            f"IMPORTANT: Ignore the robot arm, gripper, and any robotic equipment. Only list manipulable objects on the table. "
             f"If there are multiple instances of the same object type, list EACH ONE separately with its position (e.g., 'left', 'right', 'center'). "
             f"List ONLY the objects, one per line, with color or descriptive prefix. "
             f"Do not include any explanation. "
             f"Format: 'color/type object' or 'color/type object (position)' "
-            f"(e.g., 'red block', 'blue plate (left)', 'pencil sharpener', 'glass cup (right)')."
+            f"(e.g., 'red block', 'blue plate (left)', 'canned tea', 'glass cup (right)')."
         )
         response = self.generate_text(frame_bgr, prompt, max_new_tokens=400)
 
@@ -249,9 +250,9 @@ class MolmoRunner:
 
         for base_name, obj_list in base_name_groups.items():
             if len(obj_list) == 1:
-                prompt = f"Point to the center of the {base_name} object itself (not the table surface). Focus on objects in the central workspace area."
+                prompt = f"Point to the exact visual center of the {base_name} object. The point must be directly on the object itself, not on the table or background. Be precise."
             else:
-                prompt = f"Point to the center of each {base_name} object itself (not the table surface). Focus on objects in the central workspace area. Provide coordinates for each one."
+                prompt = f"Point to the exact visual center of each {base_name} object. Each point must be directly on the object itself, not on the table or background. Provide coordinates for each one. Be precise."
 
             response = self.generate_text(frame_bgr, prompt)
 
