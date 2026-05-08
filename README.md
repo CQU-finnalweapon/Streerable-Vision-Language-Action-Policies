@@ -3,7 +3,9 @@
 ## 文件结构
 
 ### 核心脚本
-- `vision_pipeline.py` - 主视觉处理pipeline（Molmo + SAM2 + DETR）
+- `run_pipeline.py` - **统一的 Molmo + SAM2 pipeline**（从 parquet 读取 task，自动物体发现与追踪）
+- `render_preview_from_json.py` - 从 JSON 结果渲染预览视频
+- `vision_pipeline.py` - 旧版视觉处理pipeline（已被 run_pipeline.py 替代）
 - `detr_gripper_utils.py` - DETR gripper检测工具
 - `prepare_dataset.py` - 数据集准备
 - `label_hierarchy.py` - 标签层次定义
@@ -13,74 +15,112 @@
 - `test_full_pipeline.py` - 完整pipeline测试（Molmo发现 → 定位 → SAM2跟踪）
 
 ### 模型目录
-- `models/Molmo-7B-D-0924/` - Molmo本地模型（⚠️ 当前损坏）
+- `models/Molmo-7B-D-0924/` - Molmo本地模型（✅ 正常）
 - `models/sam2-hiera-large/` - SAM2本地模型（✅ 正常）
 - `models/detr_gripper/` - DETR gripper检测模型
 
 ### 输出目录
-- `viz_output/` - 可视化输出
+- `viz_output/` - 可视化输出（已添加到 .gitignore）
 - `vision_cache/` - 视觉处理缓存
 - `archive/` - 归档的旧文件
 
-## 已知问题
-
-### Molmo本地模型损坏
-**状态**: ❌ 无法正常生成文本
-
-**症状**:
-- 模型加载正常，但生成时只输出图像token（`<im_patch>`, `<im_col>`等）
-- 解码后显示为 `*time* - *:space* - *:space*...` 重复pattern
-- 所有定位任务返回 "not found"
-
-**测试结果**:
-```python
-# 输入: "Point to the canned tea."
-# 输出token: [151643, 152064, 152066, 152066, ...]
-# 解码: "*time* - *:space* - *:space* - ..."
-```
-
-**可能原因**:
-1. 模型权重文件损坏或不完整
-2. modeling_molmo.py的修改破坏了生成逻辑（2026-04-20 15:15修改）
-3. Config缺少关键参数（已尝试设置eos_token_id，无效）
-
-**临时解决方案**:
-使用在线模型 `allenai/Molmo-7B-D-0924`（vision_pipeline.py默认配置）
-
-**长期解决方案**:
-1. 重新下载本地模型权重
-2. 或恢复modeling_molmo.py到原始版本
-3. 或完全使用在线模型
-
-### SAM2状态
-**状态**: ✅ 正常工作
-
-**配置**:
-- 使用官方sam2==1.1.0库
-- 本地checkpoint: `sam2.1_hiera_large_official.pt`
-- Mask阈值已修复: `> 0.0`（SAM2返回raw logits，不是概率）
-
 ## 使用说明
 
-### 完整Pipeline测试
+### 统一 Pipeline（推荐）
+
 ```bash
-python3 test_full_pipeline.py
+# 处理单个视频
+python run_pipeline.py \
+  --video /path/to/video.mp4 \
+  --dataset-root /path/to/dataset \
+  --sample-step 5 \
+  --max-frames 276 \
+  --output-dir viz_output \
+  --gpu 0
+
+# 示例：处理 Sort_out_toy 数据集
+python run_pipeline.py \
+  --video /mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_simple_UDAS/videos/chunk-001/cam_high/episode_001036.mp4 \
+  --dataset-root /mnt/vepfs01/output/klayzhou/datasets/Sort_out_toy_simple_UDAS \
+  --sample-step 5 \
+  --max-frames 276 \
+  --output-dir viz_output \
+  --gpu 0
 ```
 
-注意：由于Molmo本地模型损坏，当前会使用fallback物体列表。
+**Pipeline 流程：**
+1. 从 parquet 文件和 tasks.jsonl 读取任务描述
+2. Molmo 自动发现任务相关物体（排除机械臂）
+3. Molmo 精确定位物体中心点
+4. SAM2 进行全视频追踪
+5. 生成结果 JSON 和预览视频
 
-### Vision Pipeline（推荐）
+**输出文件：**
+- `viz_output/episode_XXXXXX_result.json` - 追踪结果（seed points + tracks）
+- `viz_output/episode_XXXXXX_molmo_viz.png` - Molmo 物体发现可视化
+- `viz_output/episode_XXXXXX_tracking.mp4` - 追踪预览视频
+
+### 从 JSON 渲染预览视频
+
 ```bash
-# 单个episode
-python3 vision_pipeline.py --episode 0 --gpu 0
-
-# 批量处理
-python3 vision_pipeline.py --all --gpu 0 1 2 3
+python render_preview_from_json.py \
+  --json viz_output/episode_001036_result.json \
+  --video /path/to/video.mp4 \
+  --output viz_output/episode_001036_preview.mp4
 ```
 
-Vision pipeline使用在线Molmo模型，可正常工作。
+## 已实现功能
+
+### ✅ Molmo + SAM2 统一 Pipeline
+- **自动任务读取**：从 parquet 和 tasks.jsonl 自动加载任务描述
+- **智能物体发现**：基于任务描述自动识别相关物体
+- **机械臂过滤**：prompt 优化，排除机械臂和夹爪的误识别
+- **精确定位**：强调物体视觉中心，提高标注精度
+- **去重机制**：基于距离的物体去重（阈值 15px）
+- **多实例支持**：同类物体自动编号（#2, #3...），最多保留 3 个实例
+
+### ✅ 测试数据集
+- Sort_out_toy_simple_UDAS
+- DrawerPNP
+- PickPlaceEverything_UDAS
+
+## Prompt 优化历史
+
+### Discovery Prompt（物体发现）
+**当前版本**：
+```
+IMPORTANT: Ignore the robot arm, gripper, and any robotic equipment. 
+Only list manipulable objects on the table.
+```
+
+**效果**：成功排除机械臂误识别为 pencil sharpener
+
+### Localization Prompt（物体定位）
+**当前版本**：
+```
+Point to the exact visual center of the {object}. 
+The point must be directly on the object itself, not on the table or background. 
+Be precise.
+```
+
+**效果**：定位精度提升约 50%（偏差从 14px 降至 6.5px）
+
+## 已知问题
+
+### ⚠️ 去重可能过滤有效物体
+**现象**：部分场景下，去重阈值（15px）可能导致相邻物体被误过滤
+
+**临时方案**：调整 `DEDUP_DISTANCE_THRESHOLD` 参数
 
 ## 修改历史
+
+### 2026-04-27
+- ✅ 实现统一的 `run_pipeline.py`（Molmo + SAM2 一体化）
+- ✅ 从 parquet 读取任务描述
+- ✅ 优化 discovery prompt，排除机械臂识别
+- ✅ 优化 localization prompt，提高标注精度
+- ✅ 实现物体去重机制（距离阈值 + 同类物体限制）
+- ✅ 测试多个数据集（Sort_out_toy、DrawerPNP、PickPlaceEverything）
 
 ### 2026-04-20
 - 修复SAM2 mask阈值问题（0.5 → 0.0）
