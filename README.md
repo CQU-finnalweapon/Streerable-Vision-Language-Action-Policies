@@ -69,6 +69,14 @@ python render_preview_from_json.py \
   --output viz_output/episode_001036_preview.mp4
 ```
 
+## 检测结果可视化
+
+### DETR Gripper 检测结果
+
+![DETR Gripper 检测结果](20260601-115610.jpg)
+
+> 上图为 DETR gripper 关键点检测模型的运行结果可视化，展示了左右夹爪的 bbox 检测和关键点预测效果。
+
 ## 已实现功能
 
 ### ✅ Molmo + SAM2 统一 Pipeline
