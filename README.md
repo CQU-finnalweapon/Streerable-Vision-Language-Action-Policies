@@ -71,9 +71,15 @@ python render_preview_from_json.py \
 
 ## 检测结果可视化
 
+### Molmo + SAM2 物体发现与跟踪
+
+![Molmo + SAM2 物体发现与跟踪](20260601-115610.jpg)
+
+> 上图为 Molmo 物体发现与 SAM2 追踪的运行结果可视化，展示了模型自动发现任务相关物体并生成跟踪轨迹的效果。
+
 ### DETR Gripper 检测结果
 
-![DETR Gripper 检测结果](20260601-115610.jpg)
+![DETR Gripper 检测结果](20260601-120322.jpg)
 
 > 上图为 DETR gripper 关键点检测模型的运行结果可视化，展示了左右夹爪的 bbox 检测和关键点预测效果。
 
